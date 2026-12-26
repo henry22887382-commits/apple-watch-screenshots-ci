@@ -1,0 +1,109 @@
+name: Apple Watch app (App Store screenshots)
+
+# Simulator pictures and review video of the unmodified app, using the stand-in server on 127.0.0.1. Signs and uploads nothing.
+on:
+  push:
+    paths:
+      - "apple-watch/screenshots/**"
+      - ".github/workflows/apple-watch-screenshots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone, watch]
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple-watch
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project with the screenshot targets
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec screenshots/project-screenshots.yml --project . --project-root .
+          python3 screenshots/pick.py >> "$GITHUB_ENV"
+      - name: iPhone
+        if: matrix.device == 'iphone'
+        run: |
+          mkdir -p "$RUNNER_TEMP/video"
+          python3 scripts/standin_ingest_server.py --port 8765 --pending-polls 15 --log "$RUNNER_TEMP/standin.log" &
+          server=$!; trap 'kill $server 2>/dev/null || true' EXIT
+          screenshots/boot-zh.sh "$SHOT_PHONE"
+          xcrun simctl status_bar "$SHOT_PHONE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+          xcrun simctl io "$SHOT_PHONE" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/iphone-review.mp4" &
+          vid=$!
+          rc=0
+          scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
+            -destination "id=$SHOT_PHONE" -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGN_IDENTITY=- \
+            DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765 || rc=$?
+          kill -INT "$vid" 2>/dev/null || true
+          wait "$vid" 2>/dev/null || true
+          grep -E "PHONE_(TEXTS|SHEET)" "$RUNNER_TEMP/shots-ios.log" || true
+          python3 screenshots/export.py "$RUNNER_TEMP/ios.xcresult" "$RUNNER_TEMP/shots" || rc=1
+          exit $rc
+      - name: Apple Watch
+        if: matrix.device == 'watch'
+        run: |
+          mkdir -p "$RUNNER_TEMP/video"
+          screenshots/boot-zh.sh "$SHOT_WATCH"
+          xcrun simctl status_bar "$SHOT_WATCH" override --time 9:41 || echo "NOTE: watch status bar override not supported"
+          xcrun simctl listapps "$SHOT_WATCH" | grep -iE "CFBundleIdentifier.*(health|privacy|carousel)" | sed 's/^ */WATCH_APP /' || true
+          xcrun simctl io "$SHOT_WATCH" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/watch-review.mp4" &
+          vid=$!
+          rc=0
+          scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+            -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch.xcresult" CODE_SIGN_IDENTITY=- || rc=$?
+          kill -INT "$vid" 2>/dev/null || true
+          wait "$vid" 2>/dev/null || true
+          grep -E "WATCH_(TEXTS|STATE|HOST|TREE)" "$RUNNER_TEMP/shots-watch.log" || true
+          python3 screenshots/export.py "$RUNNER_TEMP/watch.xcresult" "$RUNNER_TEMP/shots" || rc=1
+          exit $rc
+      - name: Crash reports and small previews in the log
+        if: always()
+        run: |
+          find ~/Library/Logs/DiagnosticReports -name "Physio*.ips" -print0 2>/dev/null | while IFS= read -r -d '' f; do
+            python3 screenshots/crash.py "$f"; done
+          for f in "$RUNNER_TEMP"/shots/*.png; do
+            [ -f "$f" ] || continue
+            sips -Z 900 -s format jpeg -s formatOptions 60 "$f" --out "$RUNNER_TEMP/p.jpg" >/dev/null
+            echo "PREVIEW $(basename "$f") $(base64 -i "$RUNNER_TEMP/p.jpg" | tr -d '\n')"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-store-screenshots-${{ matrix.device }}
+          path: |
+            ${{ runner.temp }}/shots
+            ${{ runner.temp }}/*.log
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-review-video-${{ matrix.device }}
+          path: ${{ runner.temp }}/video/*.mp4
+          if-no-files-found: warn
+          retention-days: 30
+
+  review-video:
+    needs: screenshots
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-review-video-*
+          merge-multiple: true
+          path: video
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-review-video
+          path: video/*.mp4
+          if-no-files-found: warn
+          retention-days: 30
