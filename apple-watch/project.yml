@@ -84,7 +84,6 @@ schemes:
     build:
       targets:
         PhysioWatchContainer: all
-        PhysioWatchApp: all
   PhysioWatchApp:
     build:
       targets:
