@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print IOS_SIM=<udid> and WATCH_SIM=<udid> for the newest available iPhone and Apple Watch simulators."""
+"""Print WATCH_SIM=<udid> for the newest available Apple Watch simulator."""
 import json
 import re
 import subprocess
@@ -29,5 +29,4 @@ def pick(os_name, name_prefix):
     return best[1]
 
 
-print(f"IOS_SIM={pick('iOS', 'iPhone')}")
 print(f"WATCH_SIM={pick('watchOS', 'Apple Watch')}")

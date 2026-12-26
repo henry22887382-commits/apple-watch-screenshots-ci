@@ -1,8 +1,7 @@
-name: PhysioWatch
+﻿name: PhysioWatch
 options:
   bundleIdPrefix: org.example.physio
   deploymentTarget:
-    iOS: "17.0"
     watchOS: "10.0"
   createIntermediateGroups: true
   generateEmptyDirectories: true
@@ -13,7 +12,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     # Empty = upload off (same default as the Wear OS app). Pass on the xcodebuild command line, e.g.
-    # xcodebuild ... DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765
+    # xcodebuild ... DEVICE_INGEST_BASE_URL=https://example.invalid
     DEVICE_INGEST_BASE_URL: ""
     # Set by the developer on a Mac or by CI secrets; never committed.
     DEVELOPMENT_TEAM: ""
@@ -23,41 +22,6 @@ packages:
     path: Packages/PhysioCore
 
 targets:
-  PhysioCompanion:
-    type: application
-    platform: iOS
-    sources:
-      - path: iOSApp
-    dependencies:
-      - package: PhysioCore
-      - target: PhysioWatchApp
-    entitlements:
-      path: Config/PhysioCompanion.entitlements
-      properties:
-        com.apple.developer.healthkit: true
-        com.apple.developer.healthkit.access: []
-        com.apple.developer.healthkit.background-delivery: true
-    info:
-      path: Config/PhysioCompanion-Info.plist
-      properties:
-        CFBundleDisplayName: 生理資料收集
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
-        UIApplicationSupportsIndirectInputEvents: true
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSHealthShareUsageDescription: 讀取 Apple Watch 記錄的心率與步數，上傳到研究伺服器。
-        NSHealthUpdateUsageDescription: 本 App 不會寫入健康資料。
-        UIBackgroundModes: [fetch]
-        BGTaskSchedulerPermittedIdentifiers: [org.example.physio.companion.refresh]
-        DeviceIngestBaseURL: $(DEVICE_INGEST_BASE_URL)
-        ITSAppUsesNonExemptEncryption: false
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.physio.companion
-        TARGETED_DEVICE_FAMILY: "1"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-
   PhysioWatchApp:
     type: application
     platform: watchOS
@@ -70,31 +34,30 @@ targets:
       properties:
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
+        com.apple.developer.healthkit.background-delivery: true
     info:
       path: Config/PhysioWatchApp-Info.plist
       properties:
-        CFBundleDisplayName: 生理資料
+        CFBundleDisplayName: TMLwatch
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
-        WKCompanionAppBundleIdentifier: org.example.physio.companion
-        NSHealthShareUsageDescription: 在手錶上顯示最近的心率與今天的步數。
+        WKWatchOnly: true
+        WKRunsIndependentlyOfCompanionApp: true
+        NSHealthShareUsageDescription: 讀取手錶記錄的心率與步數，顯示於手錶並上傳到研究伺服器。
         NSHealthUpdateUsageDescription: 只用「體能訓練」模式讓動作紀錄在螢幕關閉時繼續，不會寫入健康資料。
         NSMotionUsageDescription: 按下開始後記錄手錶的加速度與陀螺儀，上傳到研究伺服器。
         WKBackgroundModes: [workout-processing]
+        DeviceIngestBaseURL: $(DEVICE_INGEST_BASE_URL)
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.physio.companion.watchkitapp
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.physio.watch
         TARGETED_DEVICE_FAMILY: "4"
-        SKIP_INSTALL: "YES"
+        SKIP_INSTALL: "NO"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
 schemes:
-  PhysioCompanion:
-    build:
-      targets:
-        PhysioCompanion: all
-        PhysioWatchApp: all
   PhysioWatchApp:
     build:
       targets:

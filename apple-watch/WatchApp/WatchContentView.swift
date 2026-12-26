@@ -8,36 +8,10 @@ struct WatchContentView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                if let label = model.status?.participantLabel {
-                    Text(label).font(.title3.bold())
-                }
-                pairingLine
-                if model.status?.paired == true {
-                    Divider()
-                    MotionSection(recorder: model.recorder)
-                }
-                Divider()
-                HStack {
-                    Image(systemName: "heart.fill").foregroundStyle(.red)
-                    Text(model.heartRate.map { "\($0) 次/分" } ?? "—")
-                }
-                if let time = model.heartRateTime {
-                    Text(time.formatted(date: .omitted, time: .shortened))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Image(systemName: "figure.walk")
-                    Text(model.stepsToday.map { "今天 \($0) 步" } ?? "—")
-                }
-                if !model.healthMessage.isEmpty {
-                    Text(model.healthMessage).font(.footnote).foregroundStyle(.orange)
-                }
-                if let status = model.status {
-                    Divider()
-                    Text(status.lastMessage).font(.footnote)
-                    if status.pendingChunks > 0 {
-                        Text("手機有 \(status.pendingChunks) 筆等待送出").font(.footnote)
-                    }
+                if model.isPaired {
+                    pairedContent
+                } else {
+                    unpairedContent
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -51,16 +25,83 @@ struct WatchContentView: View {
         }
     }
 
-    @ViewBuilder private var pairingLine: some View {
-        if let status = model.status {
-            if status.paired {
-                Label("已配對", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
-                Label("尚未配對，請看手機", systemImage: "iphone").foregroundStyle(.orange)
+    @ViewBuilder private var unpairedContent: some View {
+        Label("尚未配對", systemImage: "link.badge.plus")
+            .foregroundStyle(.orange)
+        switch model.pairingState {
+        case .requesting:
+            ProgressView("取得中…")
+        case .waiting:
+            if let code = model.userCode {
+                Text(code)
+                    .font(.system(.title3, design: .monospaced).bold())
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 2)
+                Text(countdownText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                Button("重新取得配對碼") {
+                    model.requestPairingCode(discardingCurrent: true)
+                }
             }
-        } else {
-            Text("請打開手機上的 App").foregroundStyle(.secondary)
+        default:
+            Button("取得配對碼") {
+                model.requestPairingCode()
+            }
+            .tint(.accentColor)
         }
+        if !model.pairingMessage.isEmpty {
+            Text(model.pairingMessage)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var pairedContent: some View {
+        Label("已配對", systemImage: "checkmark.circle.fill")
+            .foregroundStyle(.green)
+        Divider()
+        MotionSection(recorder: model.recorder)
+        Divider()
+        HStack {
+            Image(systemName: "heart.fill").foregroundStyle(.red)
+            Text(model.heartRate.map { "\($0) 次/分" } ?? "—")
+        }
+        if let time = model.heartRateTime {
+            Text(time.formatted(date: .omitted, time: .shortened))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        HStack {
+            Image(systemName: "figure.walk")
+            Text(model.stepsToday.map { "今天 \($0) 步" } ?? "—")
+        }
+        if !model.healthMessage.isEmpty {
+            Text(model.healthMessage).font(.footnote).foregroundStyle(.orange)
+        }
+        Divider()
+        Text(model.syncMessage).font(.footnote)
+        if model.pendingChunks > 0 {
+            Text("尚有 \(model.pendingChunks) 筆等待送出").font(.footnote)
+        }
+        if let stored = model.lastStoredAt {
+            Text("上次上傳 \(stored.formatted(date: .omitted, time: .shortened))")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Button("立即同步") {
+            Task {
+                await model.sync(reason: "manual")
+                await model.refresh()
+            }
+        }
+    }
+
+    private var countdownText: String {
+        let m = max(model.remainingSeconds, 0) / 60
+        let s = max(model.remainingSeconds, 0) % 60
+        return String(format: "剩餘 %d:%02d", m, s)
     }
 }
 
@@ -91,7 +132,7 @@ private struct MotionSection: View {
                 ProgressView("存檔中")
             }
             if recorder.filesWaiting > 0 {
-                Text("手錶有 \(recorder.filesWaiting) 段等待傳到手機").font(.footnote)
+                Text("尚有 \(recorder.filesWaiting) 段等待排隊上傳").font(.footnote)
             }
             if !recorder.message.isEmpty {
                 Text(recorder.message).font(.footnote).foregroundStyle(.orange)

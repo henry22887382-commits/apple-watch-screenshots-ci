@@ -1,0 +1,170 @@
+﻿name: Apple Watch app (build + simulator tests)
+
+on:
+  push:
+    paths:
+      - "apple-watch/**"
+      - ".github/workflows/apple-watch.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-watch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: xcode-27  # App Store Connect requires the iOS/watchOS 27 SDK from April 2027
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apple-watch
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Pick watchOS simulator
+        run: python3 scripts/pick-simulators.py >> "$GITHUB_ENV"
+
+      - name: Unit tests on macOS host (swift test)
+        working-directory: apple-watch/Packages/PhysioCore
+        run: swift test
+
+      - name: Unit tests on watchOS simulator
+        working-directory: apple-watch/Packages/PhysioCore
+        run: |
+          bash ../../scripts/xcb.sh "$RUNNER_TEMP/test-watchos.log" test -scheme PhysioCore -destination "id=$WATCH_SIM" \
+            -resultBundlePath "$RUNNER_TEMP/PhysioCore-watchOS.xcresult"
+
+      - name: Build standalone watch app for watchOS simulator
+        run: |
+          bash scripts/xcb.sh "$RUNNER_TEMP/build-watch.log" build -project PhysioWatch.xcodeproj -scheme PhysioWatchApp \
+            -destination "id=$WATCH_SIM" -derivedDataPath "$RUNNER_TEMP/dd-watch" CODE_SIGNING_ALLOWED=NO
+          app=$(find "$RUNNER_TEMP/dd-watch/Build/Products" -name PhysioWatchApp.app -maxdepth 2 | head -1)
+          echo "Built: $app"
+          test -n "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :WKWatchOnly' "$app/Info.plist")" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :WKRunsIndependentlyOfCompanionApp' "$app/Info.plist")" = "true"
+
+      - name: Install and launch on watchOS simulator (smoke test)
+        run: |
+          xcrun simctl boot "$WATCH_SIM" || true
+          watch_app=$(find "$RUNNER_TEMP/dd-watch/Build/Products" -name PhysioWatchApp.app -maxdepth 2 | head -1)
+          xcrun simctl install "$WATCH_SIM" "$watch_app"
+          xcrun simctl launch "$WATCH_SIM" org.example.physio.watch
+          sleep 8
+          mkdir -p "$RUNNER_TEMP/screens"
+          xcrun simctl io "$WATCH_SIM" screenshot "$RUNNER_TEMP/screens/watch.png" || true
+
+      - name: Simulator watch app uploads to a stand-in server on this runner
+        env:
+          STANDIN_PORT: "8765"
+        run: |
+          # The stand-in server listens on 127.0.0.1 only. No real server and no tunnel are involved.
+          log="$RUNNER_TEMP/standin-ingest.log"
+          python3 scripts/standin_ingest_server.py --port "$STANDIN_PORT" --log "$log" > "$RUNNER_TEMP/standin-stdout.log" 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do curl -fs "http://127.0.0.1:$STANDIN_PORT/health" >/dev/null && break; sleep 0.5; done
+          curl -fs "http://127.0.0.1:$STANDIN_PORT/health"; echo
+
+          # Test-only build: base URL points at the stand-in and the self-test code is compiled in.
+          # The normal builds above keep the empty default and do not contain the self-test.
+          bash scripts/xcb.sh "$RUNNER_TEMP/build-watch-selftest.log" build -project PhysioWatch.xcodeproj -scheme PhysioWatchApp \
+            -destination "id=$WATCH_SIM" -derivedDataPath "$RUNNER_TEMP/dd-watch-selftest" CODE_SIGNING_ALLOWED=NO \
+            "DEVICE_INGEST_BASE_URL=http://127.0.0.1:$STANDIN_PORT" "SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG CI_SELFTEST"
+          app=$(find "$RUNNER_TEMP/dd-watch-selftest/Build/Products" -name PhysioWatchApp.app -maxdepth 2 | head -1)
+          test -n "$app"
+          /usr/libexec/PlistBuddy -c "Print :DeviceIngestBaseURL" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$app/Info.plist"
+
+          xcrun simctl boot "$WATCH_SIM" || true
+          xcrun simctl terminate "$WATCH_SIM" org.example.physio.watch || true
+          xcrun simctl uninstall "$WATCH_SIM" org.example.physio.watch || true
+          xcrun simctl install "$WATCH_SIM" "$app"
+          xcrun simctl launch --console-pty "$WATCH_SIM" org.example.physio.watch -ciIngestSelfTest \
+            > "$RUNNER_TEMP/selftest-console.log" 2>&1 &
+          console_pid=$!
+          data=$(xcrun simctl get_app_container "$WATCH_SIM" org.example.physio.watch data)
+          result="$data/Documents/ci-selftest-result.json"
+          for i in $(seq 1 90); do [ -f "$result" ] && break; sleep 1; done
+          kill $console_pid 2>/dev/null || true
+          cp "$result" "$RUNNER_TEMP/ci-selftest-result.json" || true
+          echo "---- app result ----"; cat "$RUNNER_TEMP/ci-selftest-result.json" || true
+          python3 scripts/check_standin_upload.py --log "$log" --result "$RUNNER_TEMP/ci-selftest-result.json"
+
+      - name: Upload logs, test results and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-watch-ci
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/ci-selftest-result.json
+            ${{ runner.temp }}/*.xcresult
+            ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Builds, never runs, a standalone watchOS app whose upload URL is the production server.
+  # Unsigned: it cannot be installed on a real Apple Watch until signing is set up.
+  build-production-url:
+    runs-on: xcode-27  # App Store Connect requires the iOS/watchOS 27 SDK from April 2027
+    timeout-minutes: 45
+    env:
+      PROD_URL: "https://example.invalid"
+    defaults:
+      run:
+        working-directory: apple-watch
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen and generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+      - name: Archive standalone watch app, unsigned, production URL
+        run: |
+          bash scripts/xcb.sh "$RUNNER_TEMP/archive-prod.log" archive -project PhysioWatch.xcodeproj -scheme PhysioWatchApp \
+            -destination "generic/platform=watchOS" -archivePath "$RUNNER_TEMP/Physio.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "DEVICE_INGEST_BASE_URL=$PROD_URL"
+      - name: Verify the built watch app, then package an unsigned .ipa
+        run: |
+          app=$(find "$RUNNER_TEMP/Physio.xcarchive/Products/Applications" -name PhysioWatchApp.app -maxdepth 1 | head -1)
+          test -n "$app"
+          url=$(/usr/libexec/PlistBuddy -c "Print :DeviceIngestBaseURL" "$app/Info.plist")
+          echo "DeviceIngestBaseURL in built app: $url"
+          test "$url" = "$PROD_URL"
+          wk_only=$(/usr/libexec/PlistBuddy -c "Print :WKWatchOnly" "$app/Info.plist")
+          wk_indep=$(/usr/libexec/PlistBuddy -c "Print :WKRunsIndependentlyOfCompanionApp" "$app/Info.plist")
+          echo "WKWatchOnly=$wk_only WKRunsIndependentlyOfCompanionApp=$wk_indep"
+          test "$wk_only" = "true"
+          test "$wk_indep" = "true"
+          ! /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$app/Info.plist" 2>/dev/null || { echo "ATS exceptions present"; exit 1; }
+          # self-test hook must not be compiled in
+          ! strings "$app/PhysioWatchApp" | grep -q ciIngestSelfTest || { echo "self-test code present"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/PhysioWatchApp-production-url-UNSIGNED.ipa" Payload)
+          ls -l "$RUNNER_TEMP"/*.ipa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: physio-production-url-unsigned
+          path: |
+            ${{ runner.temp }}/PhysioWatchApp-production-url-UNSIGNED.ipa
+            ${{ runner.temp }}/archive-prod.log
+          if-no-files-found: warn
+          retention-days: 30

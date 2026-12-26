@@ -1,28 +1,16 @@
-# App Store screenshots only. Adds UI-test targets to the normal project; the shipped project.yml does not include this.
-# Generate from apple-watch/: xcodegen generate --spec screenshots/project-screenshots.yml --project .  --project-root .
+# App Store screenshots only. Adds a UI-test target to the normal project; the shipped project.yml does not include this.
+# Generate from apple-watch/: xcodegen generate --spec screenshots/project-screenshots.yml --project . --project-root .
 include:
   - path: project.yml  # relative to --project-root
     relativePaths: false
 
 targets:
-  PhysioCompanion:
+  PhysioWatchApp:
     info:
       properties:
         # The stand-in server on 127.0.0.1 uses plain http.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-  ScreenshotsiOS:
-    type: bundle.ui-testing
-    platform: iOS
-    sources:
-      - path: screenshots/iOSUITests
-    dependencies:
-      - target: PhysioCompanion
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: "YES"
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.physio.screenshots.ios
-        TEST_TARGET_NAME: PhysioCompanion
   ScreenshotsWatch:
     type: bundle.ui-testing
     platform: watchOS
@@ -37,13 +25,6 @@ targets:
         TEST_TARGET_NAME: PhysioWatchApp
 
 schemes:
-  ScreenshotsiOS:
-    build:
-      targets:
-        PhysioCompanion: all
-        ScreenshotsiOS: [test]
-    test:
-      targets: [ScreenshotsiOS]
   ScreenshotsWatch:
     build:
       targets:

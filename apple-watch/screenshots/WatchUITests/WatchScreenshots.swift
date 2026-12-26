@@ -1,11 +1,33 @@
 import XCTest
 
-/// Drives the pre-installed, pre-launched watch app with paired status already written to UserDefaults.
+/// Drives the pre-installed, pre-launched standalone watch app.
 /// Avoids calling XCUIApplication.launch() so xcodebuild does not hang waiting for simulator quiescence.
 final class WatchScreenshots: XCTestCase {
-    func testScreens() {
+    private static let bundleId = "org.example.physio.watch"
+
+    func testPairingCode() {
         continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "org.example.physio.companion.watchkitapp")
+        let app = XCUIApplication(bundleIdentifier: Self.bundleId)
+        sleep(3)
+        if app.state != .runningForeground {
+            app.activate()
+            sleep(2)
+        }
+        let getCode = app.buttons["取得配對碼"]
+        XCTAssertTrue(getCode.waitForExistence(timeout: 20), app.debugDescription)
+        sleep(1)
+        getCode.tap()
+
+        let renew = app.buttons["重新取得配對碼"]
+        XCTAssertTrue(renew.waitForExistence(timeout: 20), app.debugDescription)
+        sleep(2)
+        save("watch-1-pairing-code")
+        print("WATCH_TEXTS_PAIRING \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+    }
+
+    func testPairedReady() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: Self.bundleId)
 
         sleep(3)
         answerHealthSheet(app)
@@ -20,7 +42,7 @@ final class WatchScreenshots: XCTestCase {
         XCTAssertTrue(start.isHittable, app.debugDescription)
         sleep(3)
         XCTAssertFalse(hasHealthAlert(XCUIApplication(bundleIdentifier: "com.apple.Carousel")), "HealthKit sheet still covering watch screen")
-        save("watch-1-paired-ready")
+        save("watch-2-paired-ready")
         print("WATCH_TEXTS_READY \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
     }
 

@@ -4,7 +4,7 @@ import PhysioCore
 
 /// Does nothing unless paired: no HealthKit read, nothing stored, nothing sent.
 /// HealthKit -> spool -> 5-minute chunks -> upload queue -> server.
-/// Motion segments from the watch -> inbox -> their own queue -> server. Runs one pass at a time.
+/// Motion segments -> inbox -> their own queue -> server. Runs one pass at a time.
 actor VitalsPipeline {
     let health: HealthKitVitalsSource
     private let spool: VitalsSpool
@@ -94,7 +94,7 @@ actor VitalsPipeline {
             var steps: [VitalsReading] = []
             var newestFinal: Int64?
             for query in TaipeiDay.stepsQueries(nowSec: nowSec, lastFinalizedDayStart: health.lastFinalizedStepsDay,
-                                                      notBeforeSec: pairedAtSec) {
+                                                notBeforeSec: pairedAtSec) {
                 if let reading = try await health.stepsToday(query) { steps.append(reading) }
                 if query.isFinal { newestFinal = query.dayStart }
             }
@@ -102,7 +102,7 @@ actor VitalsPipeline {
             if let newestFinal { health.lastFinalizedStepsDay = newestFinal }
             log("read steps_today rows=\(steps.count) added=\(addedSteps)")
         } catch {
-            // Health data is unreadable while the phone is locked; the next pass picks it up.
+            // Health data may be unreadable while the watch is locked; the next pass picks it up.
             log("healthkit read skipped: \(error)")
         }
         do {
@@ -121,10 +121,10 @@ actor VitalsPipeline {
             var summary = try await upload(store, maxPending: VitalsBatcher.maxPendingBatches)
             if case .done = summary { summary = try await upload(motionStore, maxPending: .max) }
             switch summary {
-            case .uploadOff: lastSummary = "未設定伺服器網址，資料只存在手機（錯誤 A01）"
+            case .uploadOff: lastSummary = "未設定伺服器網址，資料只存在手錶（錯誤 A01）"
             case .waitingForPairing: lastSummary = "尚未配對，還沒開始收集心率和步數"
             case .pausedUnpaired:
-                lastSummary = "伺服器說這支手機沒有配對，已停止收集，請找工作人員（錯誤 A02）"
+                lastSummary = "伺服器說這支手錶沒有配對，已停止收集，請找工作人員（錯誤 A02）"
                 try collection.clear()
                 try motionInbox.removeAll()
                 log("unbound by server: cleared local data")

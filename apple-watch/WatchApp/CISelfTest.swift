@@ -9,7 +9,7 @@ import PhysioCore
 /// It drives the real pairing client, batcher, upload queue, upload runner and URLSession transport against
 /// DeviceIngestBaseURL, which in the CI build is a stand-in server on 127.0.0.1. Three cases:
 ///   negative: a device the server never paired -> 404 device_identity_not_bound -> runner pauses as unpaired
-///   motion: a segment file as the watch writes it -> phone inbox -> upload queue -> stored
+///   motion: a segment file as the watch writes it -> local motion inbox -> upload queue -> stored
 ///   positive: pair this simulator's vendor ID, upload one steps_today chunk, read the receipt back
 /// The outcome is written to Documents/ci-selftest-result.json for the CI step to check.
 enum CISelfTest {
@@ -110,7 +110,7 @@ enum CISelfTest {
         return (name, entry)
     }
 
-    /// Two seconds of made-up motion. The sensors and the watch-to-phone transfer need real devices.
+    /// Two seconds of made-up motion. The sensors need real devices.
     private static func motion(device: DeviceIdentity, client: DeviceIngestClient, directory: URL) async throws
         -> [String: Any] {
         let outbox = directory.appendingPathComponent("watch", isDirectory: true)

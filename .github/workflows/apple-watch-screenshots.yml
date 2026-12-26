@@ -1,6 +1,6 @@
 name: Apple Watch app (App Store screenshots)
 
-# Simulator pictures and review video of the unmodified app, using the stand-in server on 127.0.0.1. Signs and uploads nothing.
+# Simulator pictures and review video of the unmodified standalone watch app, using the stand-in server on 127.0.0.1. Signs and uploads nothing.
 on:
   push:
     paths:
@@ -13,10 +13,6 @@ permissions:
 
 jobs:
   screenshots:
-    strategy:
-      fail-fast: false
-      matrix:
-        device: [watch]
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
@@ -24,51 +20,17 @@ jobs:
         working-directory: apple-watch
     steps:
       - uses: actions/checkout@v4
-      - name: Generate project with the screenshot targets
+      - name: Generate project with the screenshot target
         run: |
           brew install xcodegen
           xcodegen generate --spec screenshots/project-screenshots.yml --project . --project-root .
           python3 screenshots/pick.py >> "$GITHUB_ENV"
-      - name: iPhone
-        if: matrix.device == 'iphone'
-        run: |
-          mkdir -p "$RUNNER_TEMP/video"
-          video="$RUNNER_TEMP/video/iphone-review.mp4"
-          server=""; vid=""
-          cleanup() {
-            if [ -n "$vid" ]; then kill -INT "$vid" 2>/dev/null || true; wait "$vid" 2>/dev/null || true; vid=""; fi
-            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; server=""; fi
-          }
-          trap cleanup EXIT
-          bash scripts/xcb.sh "$RUNNER_TEMP/build-ios.log" build-for-testing -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
-            -destination "id=$SHOT_PHONE" CODE_SIGN_IDENTITY=- \
-            DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765
-          python3 scripts/standin_ingest_server.py --port 8765 --pending-polls 15 --log "$RUNNER_TEMP/standin.log" &
-          server=$!
-          bash screenshots/boot-zh.sh "$SHOT_PHONE"
-          xcrun simctl status_bar "$SHOT_PHONE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
-            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
-          xcrun simctl io "$SHOT_PHONE" recordVideo --codec=h264 --force "$video" &
-          vid=$!
-          rc=0
-          bash scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
-            -destination "id=$SHOT_PHONE" -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGN_IDENTITY=- \
-            DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765 || rc=$?
-          cleanup
-          if [ ! -s "$video" ]; then
-            echo "ERROR: review video missing or empty: $video"
-            rc=1
-          fi
-          grep -E "PHONE_(TEXTS|SHEET)" "$RUNNER_TEMP/shots-ios.log" || true
-          python3 screenshots/export.py "$RUNNER_TEMP/ios.xcresult" "$RUNNER_TEMP/shots" || rc=1
-          exit $rc
-      - name: Apple Watch
-        if: matrix.device == 'watch'
+      - name: Apple Watch screenshots and review video
         run: |
           mkdir -p "$RUNNER_TEMP/video" "$RUNNER_TEMP/shots"
           video="$RUNNER_TEMP/video/watch-review.mp4"
           reclog="$RUNNER_TEMP/video/watch-record.log"
-          vid=""
+          server=""; vid=""
           cleanup() {
             if [ -n "$vid" ]; then
               kill -INT "$vid" 2>/dev/null || true
@@ -80,28 +42,19 @@ jobs:
               wait "$vid" 2>/dev/null || true
               vid=""
             fi
+            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; server=""; fi
           }
           trap cleanup EXIT
           bash scripts/xcb.sh "$RUNNER_TEMP/build-watch.log" build-for-testing -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
-            -derivedDataPath "$RUNNER_TEMP/dd" -destination "id=$SHOT_WATCH" CODE_SIGN_IDENTITY=-
+            -derivedDataPath "$RUNNER_TEMP/dd" -destination "id=$SHOT_WATCH" CODE_SIGN_IDENTITY=- \
+            DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765
+          python3 scripts/standin_ingest_server.py --port 8765 --pending-polls 15 --log "$RUNNER_TEMP/standin.log" &
+          server=$!
+          for i in $(seq 1 20); do curl -fs "http://127.0.0.1:8765/health" >/dev/null && break; sleep 0.5; done
           bash screenshots/boot-zh.sh "$SHOT_WATCH"
           sleep 10
           xcrun simctl status_bar "$SHOT_WATCH" override --time 9:41 || echo "NOTE: watch status bar override not supported"
           xcrun simctl install "$SHOT_WATCH" "$RUNNER_TEMP/dd/Build/Products/Debug-watchsimulator/PhysioWatchApp.app"
-          DATA_DIR=$(xcrun simctl get_app_container "$SHOT_WATCH" org.example.physio.companion.watchkitapp data)
-          mkdir -p "$DATA_DIR/Library/Preferences"
-          PLIST_PATH="$DATA_DIR/Library/Preferences/org.example.physio.companion.watchkitapp.plist"
-          python3 - "$PLIST_PATH" <<'PY'
-          import json, pathlib, plistlib, sys, time
-          p = pathlib.Path(sys.argv[1])
-          d = plistlib.loads(p.read_bytes()) if p.exists() else {}
-          t = time.time()
-          status = {"paired": True, "participantLabel": "P0012", "pendingChunks": 0, "lastMessage": "同步完成", "lastStoredAt": t - 978307200, "pairedAtSec": int(t) - 600}
-          d["companion.status"] = json.dumps(status, ensure_ascii=False).encode("utf-8")
-          p.write_bytes(plistlib.dumps(d, fmt=plistlib.FMT_BINARY))
-          PY
-          HEX=$(python3 -c 'import json,time; t=time.time(); s={"paired":True,"participantLabel":"P0012","pendingChunks":0,"lastMessage":"同步完成","lastStoredAt":t-978307200,"pairedAtSec":int(t)-600}; print(json.dumps(s,ensure_ascii=False).encode("utf-8").hex())')
-          xcrun simctl listapps "$SHOT_WATCH" | grep -iE "CFBundleIdentifier.*(health|privacy|carousel)" | sed 's/^ */WATCH_APP /' || true
           xcrun simctl io "$SHOT_WATCH" recordVideo --codec=h264 --force "$video" > "$reclog" 2>&1 &
           vid=$!
           started=0
@@ -114,11 +67,33 @@ jobs:
             cat "$reclog" || true
             exit 1
           fi
-          xcrun simctl launch "$SHOT_WATCH" org.example.physio.companion.watchkitapp -companion.status "<$HEX>" -AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW
-          sleep 5
           rc=0
-          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
-            -derivedDataPath "$RUNNER_TEMP/dd" -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch.xcresult" CODE_SIGN_IDENTITY=- || rc=$?
+          # 1) Unpaired pairing-code screen
+          xcrun simctl launch "$SHOT_WATCH" org.example.physio.watch -AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW
+          sleep 4
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch-pairing.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+            -derivedDataPath "$RUNNER_TEMP/dd" -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch-pairing.xcresult" \
+            -only-testing:ScreenshotsWatch/WatchScreenshots/testPairingCode CODE_SIGN_IDENTITY=- || rc=$?
+          xcrun simctl terminate "$SHOT_WATCH" org.example.physio.watch || true
+
+          # 2) Paired ready screen (pre-seed UserDefaults paired flag)
+          DATA_DIR=$(xcrun simctl get_app_container "$SHOT_WATCH" org.example.physio.watch data)
+          mkdir -p "$DATA_DIR/Library/Preferences"
+          PLIST_PATH="$DATA_DIR/Library/Preferences/org.example.physio.watch.plist"
+          python3 - "$PLIST_PATH" <<'PY'
+          import pathlib, plistlib, sys, time
+          p = pathlib.Path(sys.argv[1])
+          d = plistlib.loads(p.read_bytes()) if p.exists() else {}
+          t = int(time.time())
+          d["device_pairing.paired"] = True
+          d["device_pairing.pairedAtSec"] = t - 600
+          p.write_bytes(plistlib.dumps(d, fmt=plistlib.FMT_BINARY))
+          PY
+          xcrun simctl launch "$SHOT_WATCH" org.example.physio.watch -AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW
+          sleep 5
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch-paired.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+            -derivedDataPath "$RUNNER_TEMP/dd" -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch-paired.xcresult" \
+            -only-testing:ScreenshotsWatch/WatchScreenshots/testPairedReady CODE_SIGN_IDENTITY=- || rc=$?
           xcrun simctl io "$SHOT_WATCH" screenshot "$RUNNER_TEMP/shots/watch-simctl-final.png" || echo "NOTE: backup simctl screenshot failed"
           cleanup
           if [ ! -s "$video" ]; then
@@ -126,8 +101,9 @@ jobs:
             cat "$reclog" || true
             rc=1
           fi
-          grep -E "WATCH_(TEXTS|STATE|HOST|TREE)" "$RUNNER_TEMP/shots-watch.log" || true
-          python3 screenshots/export.py "$RUNNER_TEMP/watch.xcresult" "$RUNNER_TEMP/shots" || rc=1
+          grep -E "WATCH_(TEXTS|STATE|HOST|TREE)" "$RUNNER_TEMP/shots-watch-pairing.log" "$RUNNER_TEMP/shots-watch-paired.log" || true
+          python3 screenshots/export.py "$RUNNER_TEMP/watch-pairing.xcresult" "$RUNNER_TEMP/shots" || rc=1
+          python3 screenshots/export.py "$RUNNER_TEMP/watch-paired.xcresult" "$RUNNER_TEMP/shots" || rc=1
           exit $rc
       - name: Crash reports and small previews in the log
         if: always()
@@ -141,7 +117,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-store-screenshots-${{ matrix.device }}
+          name: app-store-screenshots-watch
           path: |
             ${{ runner.temp }}/shots
             ${{ runner.temp }}/*.log
@@ -149,24 +125,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-review-video-${{ matrix.device }}
-          path: ${{ runner.temp }}/video/*.mp4
-          if-no-files-found: warn
-          retention-days: 30
-
-  review-video:
-    needs: screenshots
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: app-review-video-*
-          merge-multiple: true
-          path: video
-      - uses: actions/upload-artifact@v4
-        with:
           name: app-review-video
-          path: video/*.mp4
+          path: ${{ runner.temp }}/video/*.mp4
           if-no-files-found: warn
           retention-days: 30

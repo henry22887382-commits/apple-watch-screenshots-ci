@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 import PhysioCore
 
-/// Reads heart rate and step samples that the Apple Watch syncs into the iPhone's Health store.
+/// Reads heart rate and step samples from the Apple Watch's Health store.
 /// Uses anchored queries, so each sample is read once; the anchor is saved only after the spool write.
 final class HealthKitVitalsSource: @unchecked Sendable {
     static let heartRateType = HKQuantityType(.heartRate)
@@ -24,7 +24,7 @@ final class HealthKitVitalsSource: @unchecked Sendable {
     }
 
     /// Reads new samples of one type. Returns readings and the new anchor (not yet saved).
-    /// Samples from before `notBeforeSec` (pairing time) are never returned, even if the watch syncs them later.
+    /// Samples from before `notBeforeSec` (pairing time) are never returned.
     func newReadings(for type: HKQuantityType, notBeforeSec: Int64?) async throws -> ([VitalsReading], HKQueryAnchor?) {
         let anchor = loadAnchor(type)
         let pairedAt = notBeforeSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
@@ -50,8 +50,7 @@ final class HealthKitVitalsSource: @unchecked Sendable {
         return VitalsReading.heartRate(epochSec: start, bpm: bpm, aux: product)
     }
 
-    /// `steps_today`: cumulative steps from Taipei midnight up to the sample time (HealthKit de-duplicates
-    /// watch and phone step sources in the cumulative sum). Returns nil when the sum is unavailable.
+    /// `steps_today`: cumulative steps from Taipei midnight up to the sample time.
     func stepsToday(_ query: TaipeiDay.StepsQuery) async throws -> VitalsReading? {
         let start = Date(timeIntervalSince1970: TimeInterval(query.dayStart))
         let end = Date(timeIntervalSince1970: TimeInterval(query.sampleSec + 1))
@@ -86,7 +85,7 @@ final class HealthKitVitalsSource: @unchecked Sendable {
         return try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data)
     }
 
-    /// Wakes the app when new samples arrive. iOS decides the real pace; steps are at most hourly.
+    /// Wakes the app when new samples arrive. watchOS decides the real pace; steps are at most hourly.
     /// Main thread only. Call only while paired.
     func startObservers(onChange: @escaping @Sendable () async -> Void) {
         guard isAvailable, observers.isEmpty else { return }

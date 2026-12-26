@@ -1,6 +1,6 @@
 import Foundation
 import PhysioCore
-import UIKit
+import WatchKit
 
 /// Build-time configuration. The server URL comes from the DEVICE_INGEST_BASE_URL build setting
 /// (Info.plist key DeviceIngestBaseURL). Empty means "do not upload", the same default as Wear OS.
@@ -10,10 +10,10 @@ enum AppConfig {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The iPhone is the uploader; its vendor ID is the device identifier the server binds to a participant.
+    /// The Apple Watch is the uploader; its vendor ID is the device identifier the server binds to a participant.
     @MainActor
     static func deviceIdentity() -> DeviceIdentity? {
-        guard let vendorId = UIDevice.current.identifierForVendor?.uuidString else { return nil }
+        guard let vendorId = WKInterfaceDevice.current().identifierForVendor?.uuidString else { return nil }
         return DeviceIdentity(namespace: DeviceIdentity.appleVendorNamespace, value: vendorId,
                               platform: DeviceIdentity.applePlatform, model: hardwareModel())
     }
@@ -24,10 +24,10 @@ enum AppConfig {
         let machine = withUnsafeBytes(of: &info.machine) { raw in
             String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
-        return machine.isEmpty ? "iPhone" : machine
+        return machine.isEmpty ? "AppleWatch" : machine
     }
 
-    /// Motion files from the watch wait here until they are queued.
+    /// Finished motion segments wait here until they are queued for upload.
     static func motionInbox() -> MotionInbox {
         MotionInbox(directory: dataDirectory().appendingPathComponent("motion-inbox", isDirectory: true))
     }

@@ -2,7 +2,6 @@ import CoreMotion
 import Foundation
 import HealthKit
 import PhysioCore
-import WatchConnectivity
 
 /// Takes sensor callbacks on one serial queue and writes them to segment files.
 /// All mutable state is touched only on `queue`.
@@ -72,7 +71,7 @@ private final class MotionSampler: @unchecked Sendable {
 }
 
 /// Start/stop motion recording on the watch. A workout session keeps it running with the screen off;
-/// no workout is saved. Finished files go to the iPhone, which uploads them.
+/// no workout is saved. Finished files move straight into the local upload inbox on the watch.
 @MainActor
 final class MotionRecorder: NSObject, ObservableObject {
     enum Phase { case idle, starting, recording, stopping }
@@ -83,6 +82,8 @@ final class MotionRecorder: NSObject, ObservableObject {
     @Published private(set) var measuredHz: Double?
     @Published private(set) var filesWaiting = 0
     @Published private(set) var message = ""
+
+    var onSegmentReady: (() -> Void)?
 
     private let healthStore = HKHealthStore()
     private let sampler = MotionSampler()
@@ -105,7 +106,7 @@ final class MotionRecorder: NSObject, ObservableObject {
         updateWaiting()
     }
 
-    /// Called with every status from the iPhone. Nothing recorded under another pairing is kept.
+    /// Called whenever pairing state changes. Nothing recorded under another pairing is kept.
     func setPairing(_ newValue: Int64?) {
         guard newValue != pairedAtSec || newValue == nil else { return }
         pairedAtSec = newValue
@@ -119,7 +120,7 @@ final class MotionRecorder: NSObject, ObservableObject {
     func start() async {
         guard phase == .idle else { return }
         guard let pairing = pairedAtSec else {
-            message = "請先在手機完成配對"
+            message = "請先完成配對"
             return
         }
         guard sampler.available else {
@@ -175,33 +176,24 @@ final class MotionRecorder: NSObject, ObservableObject {
         }
     }
 
-    /// Hands finished files to the system, which delivers them when the iPhone is reachable.
+    /// Moves finished segments into the local upload inbox and triggers upload.
     func sendFinished() {
-        let transfers = WCSession.isSupported() ? WCSession.default.outstandingFileTransfers : []
         guard let pairedAtSec else {
             // Not paired: nothing may leave the watch.
-            transfers.forEach { $0.cancel() }
             MotionSegmentWriter.finished(in: directory).forEach { try? FileManager.default.removeItem(at: $0) }
             updateWaiting()
             return
         }
-        for transfer in transfers
-        where MotionSegmentName(fileName: transfer.file.fileURL.lastPathComponent)?.pairedAtSec != pairedAtSec {
-            transfer.cancel()
-        }
         MotionSegmentWriter.removeOtherPairings(in: directory, keep: pairedAtSec)
-        updateWaiting()
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
-        let sending = Set(transfers.map { $0.file.fileURL.lastPathComponent })
-        for url in MotionSegmentWriter.finished(in: directory) where !sending.contains(url.lastPathComponent) {
-            WCSession.default.transferFile(url, metadata: ["name": url.lastPathComponent])
+        let inbox = AppConfig.motionInbox()
+        var moved = false
+        for url in MotionSegmentWriter.finished(in: directory) {
+            if (try? inbox.receive(url, name: url.lastPathComponent)) == true {
+                moved = true
+            }
         }
-    }
-
-    /// The iPhone has the file. A failed one stays and is sent again next time.
-    func transferFinished(name: String, succeeded: Bool) {
-        if succeeded { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
         updateWaiting()
+        if moved { onSegmentReady?() }
     }
 
     private func updateWaiting() {

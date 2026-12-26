@@ -1,4 +1,4 @@
-"""Print SHOT_PHONE / SHOT_WATCH: simulators whose screens have App Store sizes."""
+"""Print SHOT_WATCH: an Apple Watch simulator whose screen has an App Store size."""
 import json, re, subprocess, sys
 data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
 def pick(os_name, patterns):
@@ -10,5 +10,4 @@ def pick(os_name, patterns):
             print(hits[-1], file=sys.stderr)
             return hits[-1][2]
     sys.exit(f"no {os_name} match in {[f[1] for f in found]}")
-print("SHOT_PHONE=" + pick("iOS", [r"iPhone \d+ Pro$"]))
 print("SHOT_WATCH=" + pick("watchOS", [r"Ultra 3", r"46mm", r"Ultra"]))

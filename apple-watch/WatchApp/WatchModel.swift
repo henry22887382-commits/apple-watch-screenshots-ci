@@ -1,60 +1,101 @@
 import Foundation
 import HealthKit
 import PhysioCore
-import WatchConnectivity
+import SwiftUI
 
-/// Watch side: shows the latest heart rate and today's steps from the watch's own HealthKit store,
-/// plus the pairing/upload status sent by the iPhone, and owns the motion recorder. The iPhone does the uploading.
+/// Standalone watchOS state: pairing, HealthKit reads/sync, and motion recording.
 @MainActor
-final class WatchModel: NSObject, ObservableObject {
+final class WatchModel: ObservableObject {
+    static let shared = WatchModel()
+
+    @Published private(set) var pairingState: PairingStateMachine.State
+    @Published private(set) var userCode: String?
+    @Published private(set) var remainingSeconds: Int = 0
+    @Published private(set) var pairingMessage: String = ""
+    @Published private(set) var syncMessage: String = "尚未同步"
+    @Published private(set) var pendingChunks: Int = 0
+    @Published private(set) var lastStoredAt: Date?
+    @Published private(set) var healthAuthorized = false
     @Published private(set) var heartRate: Int?
     @Published private(set) var heartRateTime: Date?
     @Published private(set) var stepsToday: Int?
-    @Published private(set) var status: CompanionStatus?
     @Published private(set) var healthMessage = ""
 
+    let pairedStore = UserDefaultsPairedStore()
+    let pipeline: VitalsPipeline
     let recorder = MotionRecorder()
+    private let machine: PairingStateMachine
     private let store = HKHealthStore()
-    private let statusKey = "companion.status"
+    private var pollTask: Task<Void, Never>?
+    private var countdownTask: Task<Void, Never>?
+    private var codeShownOnce = false
 
-    override init() {
-        super.init()
-        if let data = UserDefaults.standard.data(forKey: statusKey) {
-            status = try? JSONDecoder().decode(CompanionStatus.self, from: data)
-        }
-        recorder.setPairing(pairing)
-        if WCSession.isSupported() {
-            WCSession.default.delegate = self
-            WCSession.default.activate()
+    private init() {
+        machine = PairingStateMachine(store: pairedStore)
+        pipeline = VitalsPipeline(pairedStore: pairedStore)
+        pairingState = machine.currentState
+        recorder.setPairing(pairedStore.isPaired ? pairedStore.pairedAtSec : nil)
+        recorder.onSegmentReady = { [weak self] in
+            Task { await self?.sync(reason: "motion-segment") }
         }
     }
 
-    private var pairing: Int64? { status?.paired == true ? status?.pairedAtSec : nil }
+    var uploadConfigured: Bool { !AppConfig.baseURL.isEmpty }
+    var isPaired: Bool { pairingState == .paired && pairedStore.isPaired }
 
-    /// Reads nothing until the iPhone has said it is paired.
+    /// Background work runs only while paired. Called at every launch and after every sync.
+    func updateBackgroundCollection() {
+        if pairedStore.isPaired {
+            pipeline.health.startObservers { [weak self] in
+                await self?.sync(reason: "hk-observer")
+            }
+            WatchAppDelegate.scheduleRefresh()
+        } else {
+            pipeline.health.stopObservers()
+        }
+    }
+
+    /// Asked only once paired, because nothing is read before that.
+    func requestHealthAccess() async {
+        guard pairedStore.isPaired else { return }
+        guard HKHealthStore.isHealthDataAvailable() else {
+            healthAuthorized = false
+            healthMessage = "這支手錶無法讀取健康資料"
+            return
+        }
+        do {
+            try await pipeline.health.requestAuthorization()
+            healthAuthorized = true
+            healthMessage = ""
+        } catch {
+            healthAuthorized = false
+            healthMessage = "請允許讀取心率和步數"
+        }
+    }
+
+    // MARK: Live display (latest heart rate and today's steps)
+
     func refresh() async {
-        guard status?.paired == true else {
+        refreshPairingState()
+        guard pairedStore.isPaired else {
             heartRate = nil
             heartRateTime = nil
             stepsToday = nil
             healthMessage = ""
+            recorder.setPairing(nil)
             return
         }
+        recorder.setPairing(pairedStore.pairedAtSec)
         guard HKHealthStore.isHealthDataAvailable() else {
             healthMessage = "這支手錶無法讀取健康資料"
             return
         }
-        let hr = HKQuantityType(.heartRate)
-        let steps = HKQuantityType(.stepCount)
-        do {
-            try await store.requestAuthorization(toShare: [], read: [hr, steps])
-        } catch {
-            healthMessage = "請允許讀取心率和步數"
-            return
+        if !healthAuthorized {
+            await requestHealthAccess()
+            guard healthAuthorized else { return }
         }
-        healthMessage = ""
-        await loadLatestHeartRate(hr)
-        await loadStepsToday(steps)
+        await loadLatestHeartRate(HealthKitVitalsSource.heartRateType)
+        await loadStepsToday(HealthKitVitalsSource.stepType)
     }
 
     private func loadLatestHeartRate(_ type: HKQuantityType) async {
@@ -63,7 +104,6 @@ final class WatchModel: NSObject, ObservableObject {
                                                  limit: 1)
         guard let sample = try? await descriptor.result(for: store).first else { return }
         let bpm = sample.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-        // Same validity range as the uploaded data.
         if let reading = VitalsReading.heartRate(epochSec: Int64(sample.endDate.timeIntervalSince1970), bpm: bpm, aux: "") {
             heartRate = Int(reading.value)
             heartRateTime = sample.endDate
@@ -71,7 +111,6 @@ final class WatchModel: NSObject, ObservableObject {
     }
 
     private func loadStepsToday(_ type: HKQuantityType) async {
-        // Same day boundary as the uploaded steps_today: Asia/Taipei midnight.
         let start = Date(timeIntervalSince1970: TimeInterval(TaipeiDay.start(of: Int64(Date().timeIntervalSince1970))))
         let predicate = HKQuery.predicateForSamples(withStart: start, end: Date())
         let descriptor = HKStatisticsQueryDescriptor(predicate: .quantitySample(type: type, predicate: predicate),
@@ -81,34 +120,143 @@ final class WatchModel: NSObject, ObservableObject {
         }
     }
 
-    fileprivate func apply(_ newStatus: CompanionStatus) {
-        let pairingChanged = status?.paired != newStatus.paired
-        status = newStatus
-        if let data = try? JSONEncoder().encode(newStatus) {
-            UserDefaults.standard.set(data, forKey: statusKey)
+    // MARK: Sync
+
+    func sync(reason: String) async {
+        let message = await pipeline.syncNow(reason: reason)
+        syncMessage = message
+        pendingChunks = await pipeline.pendingCount()
+        lastStoredAt = await pipeline.lastStoredAt ?? lastStoredAt
+        refreshPairingState()
+        updateBackgroundCollection()
+        recorder.setPairing(pairedStore.isPaired ? pairedStore.pairedAtSec : nil)
+    }
+
+    private func refreshPairingState() {
+        if machine.currentState == .paired && !pairedStore.isPaired {
+            machine.resetToUnpaired()
         }
-        recorder.setPairing(pairing)
-        if pairingChanged { Task { await refresh() } }
+        machine.restoreFromStore()
+        pairingState = machine.currentState
     }
-}
 
-extension WatchModel: WCSessionDelegate {
-    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
-                             error: Error?) {
-        let status = CompanionStatus.from(session.receivedApplicationContext)
-        Task { @MainActor in
-            if let status { self.apply(status) }
-            self.recorder.sendFinished()
+    // MARK: Pairing
+
+    func requestPairingCode(discardingCurrent: Bool = false) {
+        guard uploadConfigured else {
+            pairingMessage = "未設定伺服器網址，無法配對（錯誤 A01）"
+            return
+        }
+        if discardingCurrent { _ = machine.discardCurrentCode() }
+        let renewed = codeShownOnce
+        stopPairingTasks()
+        guard machine.beginRequest() else { pairingState = machine.currentState; return }
+        pairingState = machine.currentState
+        pairingMessage = PairingMessages.requesting
+        guard let device = AppConfig.deviceIdentity() else {
+            machine.resetToUnpaired()
+            pairingState = machine.currentState
+            pairingMessage = PairingMessages.e02
+            return
+        }
+        let client = PairingClient(baseURL: AppConfig.baseURL, transport: URLSessionTransport())
+        Task {
+            do {
+                let r = try await client.start(device: device)
+                guard machine.onStartSucceeded(deviceCode: r.deviceCode, userCode: r.userCode,
+                                               expiresInSeconds: r.expiresInSeconds,
+                                               pollIntervalSeconds: r.pollIntervalSeconds) else {
+                    machine.resetToUnpaired()
+                    pairingMessage = PairingMessages.e02
+                    updatePairingUI()
+                    return
+                }
+                codeShownOnce = true
+                pairingMessage = renewed ? (discardingCurrent ? PairingMessages.e06 : PairingMessages.e04)
+                    : PairingMessages.waiting
+                updatePairingUI()
+                startCountdown()
+                schedulePoll(client: client, after: r.pollIntervalSeconds)
+            } catch PairingError.server(let code, _) {
+                machine.resetToUnpaired()
+                pairingMessage = PairingMessages.startFailed(httpStatus: code)
+                updatePairingUI()
+            } catch {
+                machine.resetToUnpaired()
+                pairingMessage = PairingMessages.startFailed(httpStatus: nil)
+                updatePairingUI()
+            }
         }
     }
 
-    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        let name = fileTransfer.file.fileURL.lastPathComponent
-        Task { @MainActor in self.recorder.transferFinished(name: name, succeeded: error == nil) }
+    private func schedulePoll(client: PairingClient, after seconds: Int) {
+        pollTask?.cancel()
+        pollTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(seconds, 1)) * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await pollOnce(client: client)
+        }
     }
 
-    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        guard let status = CompanionStatus.from(applicationContext) else { return }
-        Task { @MainActor in self.apply(status) }
+    private func pollOnce(client: PairingClient) async {
+        guard machine.refreshExpiration() == .waiting, let code = machine.deviceCode else {
+            requestPairingCode()
+            return
+        }
+        do {
+            switch try await client.poll(deviceCode: code) {
+            case .paired:
+                if machine.onPollPaired() {
+                    stopPairingTasks()
+                    pairingMessage = ""
+                    updatePairingUI()
+                    recorder.setPairing(pairedStore.pairedAtSec)
+                    await requestHealthAccess()
+                    await sync(reason: "paired")
+                    await refresh()
+                }
+            case .pending:
+                if machine.onPollPending() {
+                    schedulePoll(client: client, after: machine.pollIntervalSeconds)
+                } else {
+                    requestPairingCode()
+                }
+            case .expired:
+                _ = machine.onPollExpired()
+                requestPairingCode()
+            }
+        } catch {
+            var status: Int?
+            if case PairingError.server(let code, _) = error { status = code }
+            pairingMessage = PairingMessages.pollFailed(httpStatus: status)
+            if machine.currentState == .waiting {
+                schedulePoll(client: client, after: max(machine.pollIntervalSeconds, 5))
+            }
+        }
+    }
+
+    private func startCountdown() {
+        countdownTask?.cancel()
+        countdownTask = Task {
+            while !Task.isCancelled {
+                updatePairingUI()
+                if machine.currentState != .waiting {
+                    if pairingState == .unpaired { requestPairingCode() }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func updatePairingUI() {
+        pairingState = machine.currentState
+        userCode = machine.userCode.map(PairingMessages.formatUserCode)
+        remainingSeconds = Int(machine.remainingMillis / 1000)
+    }
+
+    private func stopPairingTasks() {
+        pollTask?.cancel()
+        countdownTask?.cancel()
     }
 }
