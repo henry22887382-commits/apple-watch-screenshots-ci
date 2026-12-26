@@ -35,13 +35,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/video"
           python3 scripts/standin_ingest_server.py --port 8765 --pending-polls 15 --log "$RUNNER_TEMP/standin.log" &
           server=$!; trap 'kill $server 2>/dev/null || true' EXIT
-          screenshots/boot-zh.sh "$SHOT_PHONE"
+          bash screenshots/boot-zh.sh "$SHOT_PHONE"
           xcrun simctl status_bar "$SHOT_PHONE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
           xcrun simctl io "$SHOT_PHONE" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/iphone-review.mp4" &
           vid=$!
           rc=0
-          scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
             -destination "id=$SHOT_PHONE" -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGN_IDENTITY=- \
             DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765 || rc=$?
           kill -INT "$vid" 2>/dev/null || true
@@ -53,13 +53,13 @@ jobs:
         if: matrix.device == 'watch'
         run: |
           mkdir -p "$RUNNER_TEMP/video"
-          screenshots/boot-zh.sh "$SHOT_WATCH"
+          bash screenshots/boot-zh.sh "$SHOT_WATCH"
           xcrun simctl status_bar "$SHOT_WATCH" override --time 9:41 || echo "NOTE: watch status bar override not supported"
           xcrun simctl listapps "$SHOT_WATCH" | grep -iE "CFBundleIdentifier.*(health|privacy|carousel)" | sed 's/^ */WATCH_APP /' || true
           xcrun simctl io "$SHOT_WATCH" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/watch-review.mp4" &
           vid=$!
           rc=0
-          scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
             -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch.xcresult" CODE_SIGN_IDENTITY=- || rc=$?
           kill -INT "$vid" 2>/dev/null || true
           wait "$vid" 2>/dev/null || true
