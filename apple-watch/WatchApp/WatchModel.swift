@@ -29,10 +29,14 @@ final class WatchModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
     private var codeShownOnce = false
+    private var pairingGeneration = 0
+    private var pairingRequestGeneration = 0
 
     private init() {
         machine = PairingStateMachine(store: pairedStore)
-        pipeline = VitalsPipeline(pairedStore: pairedStore)
+        pipeline = VitalsPipeline(pairedStore: pairedStore, onUnbound: { [weak self] in
+            await self?.handleUnbound()
+        })
         pairingState = machine.currentState
         recorder.setPairing(pairedStore.isPaired ? pairedStore.pairedAtSec : nil)
         recorder.onSegmentReady = { [weak self] in
@@ -77,6 +81,7 @@ final class WatchModel: ObservableObject {
 
     func refresh() async {
         refreshPairingState()
+        let gen = pairingGeneration
         guard pairedStore.isPaired else {
             heartRate = nil
             heartRateTime = nil
@@ -85,24 +90,30 @@ final class WatchModel: ObservableObject {
             recorder.setPairing(nil)
             return
         }
-        recorder.setPairing(pairedStore.pairedAtSec)
+        let pairedAtSec = pairedStore.pairedAtSec
+        recorder.setPairing(pairedAtSec)
         guard HKHealthStore.isHealthDataAvailable() else {
             healthMessage = "這支手錶無法讀取健康資料"
             return
         }
         if !healthAuthorized {
             await requestHealthAccess()
-            guard healthAuthorized else { return }
+            guard pairingGeneration == gen, pairedStore.isPaired, healthAuthorized else { return }
         }
-        await loadLatestHeartRate(HealthKitVitalsSource.heartRateType)
-        await loadStepsToday(HealthKitVitalsSource.stepType)
+        await loadLatestHeartRate(HealthKitVitalsSource.heartRateType, notBeforeSec: pairedAtSec, generation: gen)
+        guard pairingGeneration == gen, pairedStore.isPaired else { return }
+        await loadStepsToday(HealthKitVitalsSource.stepType, notBeforeSec: pairedAtSec, generation: gen)
     }
 
-    private func loadLatestHeartRate(_ type: HKQuantityType) async {
-        let descriptor = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type)],
+    private func loadLatestHeartRate(_ type: HKQuantityType, notBeforeSec: Int64?, generation: Int) async {
+        let predicate = notBeforeSec.map {
+            HKQuery.predicateForSamples(withStart: Date(timeIntervalSince1970: TimeInterval($0)), end: nil, options: .strictStartDate)
+        }
+        let descriptor = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: predicate)],
                                                  sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
                                                  limit: 1)
         guard let sample = try? await descriptor.result(for: store).first else { return }
+        guard pairingGeneration == generation, pairedStore.isPaired else { return }
         let bpm = sample.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
         if let reading = VitalsReading.heartRate(epochSec: Int64(sample.endDate.timeIntervalSince1970), bpm: bpm, aux: "") {
             heartRate = Int(reading.value)
@@ -110,14 +121,16 @@ final class WatchModel: ObservableObject {
         }
     }
 
-    private func loadStepsToday(_ type: HKQuantityType) async {
-        let start = Date(timeIntervalSince1970: TimeInterval(TaipeiDay.start(of: Int64(Date().timeIntervalSince1970))))
+    private func loadStepsToday(_ type: HKQuantityType, notBeforeSec: Int64?, generation: Int) async {
+        let dayStart = TaipeiDay.start(of: Int64(Date().timeIntervalSince1970))
+        let startSec = notBeforeSec.map { max(dayStart, $0) } ?? dayStart
+        let start = Date(timeIntervalSince1970: TimeInterval(startSec))
         let predicate = HKQuery.predicateForSamples(withStart: start, end: Date())
         let descriptor = HKStatisticsQueryDescriptor(predicate: .quantitySample(type: type, predicate: predicate),
                                                      options: .cumulativeSum)
-        if let sum = try? await descriptor.result(for: store)?.sumQuantity() {
-            stepsToday = Int(sum.doubleValue(for: .count()))
-        }
+        guard let sum = try? await descriptor.result(for: store)?.sumQuantity() else { return }
+        guard pairingGeneration == generation, pairedStore.isPaired else { return }
+        stepsToday = Int(sum.doubleValue(for: .count()))
     }
 
     // MARK: Sync
@@ -132,12 +145,29 @@ final class WatchModel: ObservableObject {
         recorder.setPairing(pairedStore.isPaired ? pairedStore.pairedAtSec : nil)
     }
 
+    private func handleUnbound() async {
+        pairingGeneration += 1
+        pairingRequestGeneration += 1
+        stopPairingTasks()
+        machine.resetToUnpaired()
+        pairingState = machine.currentState
+        heartRate = nil
+        heartRateTime = nil
+        stepsToday = nil
+        healthMessage = ""
+        await recorder.stopAndWait(message: "配對已解除，紀錄已停止")
+    }
+
     private func refreshPairingState() {
+        let before = pairingState
         if machine.currentState == .paired && !pairedStore.isPaired {
             machine.resetToUnpaired()
         }
         machine.restoreFromStore()
         pairingState = machine.currentState
+        if before != pairingState && (before == .paired || pairingState == .paired) {
+            pairingGeneration += 1
+        }
     }
 
     // MARK: Pairing
@@ -149,6 +179,8 @@ final class WatchModel: ObservableObject {
         }
         if discardingCurrent { _ = machine.discardCurrentCode() }
         let renewed = codeShownOnce
+        pairingRequestGeneration += 1
+        let gen = pairingRequestGeneration
         stopPairingTasks()
         guard machine.beginRequest() else { pairingState = machine.currentState; return }
         pairingState = machine.currentState
@@ -163,6 +195,7 @@ final class WatchModel: ObservableObject {
         Task {
             do {
                 let r = try await client.start(device: device)
+                guard pairingRequestGeneration == gen else { return }
                 guard machine.onStartSucceeded(deviceCode: r.deviceCode, userCode: r.userCode,
                                                expiresInSeconds: r.expiresInSeconds,
                                                pollIntervalSeconds: r.pollIntervalSeconds) else {
@@ -176,12 +209,14 @@ final class WatchModel: ObservableObject {
                     : PairingMessages.waiting
                 updatePairingUI()
                 startCountdown()
-                schedulePoll(client: client, after: r.pollIntervalSeconds)
+                schedulePoll(client: client, after: r.pollIntervalSeconds, generation: gen, deviceCode: r.deviceCode)
             } catch PairingError.server(let code, _) {
+                guard pairingRequestGeneration == gen else { return }
                 machine.resetToUnpaired()
                 pairingMessage = PairingMessages.startFailed(httpStatus: code)
                 updatePairingUI()
             } catch {
+                guard pairingRequestGeneration == gen else { return }
                 machine.resetToUnpaired()
                 pairingMessage = PairingMessages.startFailed(httpStatus: nil)
                 updatePairingUI()
@@ -189,24 +224,29 @@ final class WatchModel: ObservableObject {
         }
     }
 
-    private func schedulePoll(client: PairingClient, after seconds: Int) {
+    private func schedulePoll(client: PairingClient, after seconds: Int, generation: Int, deviceCode: String) {
         pollTask?.cancel()
         pollTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(max(seconds, 1)) * 1_000_000_000)
-            guard !Task.isCancelled else { return }
-            await pollOnce(client: client)
+            guard !Task.isCancelled, pairingRequestGeneration == generation else { return }
+            await pollOnce(client: client, generation: generation, deviceCode: deviceCode)
         }
     }
 
-    private func pollOnce(client: PairingClient) async {
-        guard machine.refreshExpiration() == .waiting, let code = machine.deviceCode else {
-            requestPairingCode()
+    private func pollOnce(client: PairingClient, generation: Int, deviceCode: String) async {
+        guard pairingRequestGeneration == generation else { return }
+        guard machine.refreshExpiration() == .waiting, machine.deviceCode == deviceCode else {
+            if pairingRequestGeneration == generation { requestPairingCode() }
             return
         }
         do {
-            switch try await client.poll(deviceCode: code) {
+            let status = try await client.poll(deviceCode: deviceCode)
+            guard pairingRequestGeneration == generation, machine.deviceCode == deviceCode else { return }
+            switch status {
             case .paired:
                 if machine.onPollPaired() {
+                    pairingGeneration += 1
+                    pairingRequestGeneration += 1
                     stopPairingTasks()
                     pairingMessage = ""
                     updatePairingUI()
@@ -217,7 +257,7 @@ final class WatchModel: ObservableObject {
                 }
             case .pending:
                 if machine.onPollPending() {
-                    schedulePoll(client: client, after: machine.pollIntervalSeconds)
+                    schedulePoll(client: client, after: machine.pollIntervalSeconds, generation: generation, deviceCode: deviceCode)
                 } else {
                     requestPairingCode()
                 }
@@ -226,11 +266,12 @@ final class WatchModel: ObservableObject {
                 requestPairingCode()
             }
         } catch {
+            guard pairingRequestGeneration == generation, machine.deviceCode == deviceCode else { return }
             var status: Int?
             if case PairingError.server(let code, _) = error { status = code }
             pairingMessage = PairingMessages.pollFailed(httpStatus: status)
             if machine.currentState == .waiting {
-                schedulePoll(client: client, after: max(machine.pollIntervalSeconds, 5))
+                schedulePoll(client: client, after: max(machine.pollIntervalSeconds, 5), generation: generation, deviceCode: deviceCode)
             }
         }
     }

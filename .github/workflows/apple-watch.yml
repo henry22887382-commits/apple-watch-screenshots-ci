@@ -89,6 +89,7 @@ jobs:
           app=$(find "$RUNNER_TEMP/dd-watch-selftest/Build/Products" -name PhysioWatchApp.app -maxdepth 2 | head -1)
           test -n "$app"
           /usr/libexec/PlistBuddy -c "Print :DeviceIngestBaseURL" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$app/Info.plist" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$app/Info.plist"
 
           xcrun simctl boot "$WATCH_SIM" || true

@@ -58,14 +58,19 @@ private final class MotionSampler: @unchecked Sendable {
         }
     }
 
-    /// Stops the sensors, closes the last file, then calls back.
-    func stop(then done: @escaping @Sendable () -> Void) {
+    /// Stops the sensors, closes the last file, then calls back with any finish error.
+    func stop(then done: @escaping @Sendable (Error?) -> Void) {
         manager.stopAccelerometerUpdates()
         manager.stopDeviceMotionUpdates()
         queue.addOperation {
-            try? self.writer?.finish()
+            var finishError: Error?
+            do {
+                try self.writer?.finish()
+            } catch {
+                finishError = error
+            }
             self.writer = nil
-            done()
+            done(finishError)
         }
     }
 }
@@ -89,6 +94,8 @@ final class MotionRecorder: NSObject, ObservableObject {
     private let sampler = MotionSampler()
     private var session: HKWorkoutSession?
     private var pairedAtSec: Int64?
+    private var startGeneration = 0
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private let directory: URL
 
     override init() {
@@ -110,11 +117,25 @@ final class MotionRecorder: NSObject, ObservableObject {
     func setPairing(_ newValue: Int64?) {
         guard newValue != pairedAtSec || newValue == nil else { return }
         pairedAtSec = newValue
+        startGeneration += 1
         if phase == .recording || phase == .starting {
             stop(message: "配對已變更，紀錄已停止")
         } else if phase == .idle {
             sendFinished()
         }
+    }
+
+    /// Invalidates pairing, stops any active/pending recording, and waits until the writer closes.
+    func stopAndWait(message: String = "") async {
+        pairedAtSec = nil
+        startGeneration += 1
+        if phase == .recording || phase == .stopping {
+            if phase == .recording { stop(message: message) }
+            await withCheckedContinuation { stopWaiters.append($0) }
+        } else if phase == .starting {
+            stop(message: message)
+        }
+        sendFinished()
     }
 
     func start() async {
@@ -127,11 +148,16 @@ final class MotionRecorder: NSObject, ObservableObject {
             message = "這支手錶讀不到加速度或陀螺儀"
             return
         }
+        startGeneration += 1
+        let gen = startGeneration
         phase = .starting
         message = ""
         do {
             try await healthStore.requestAuthorization(toShare: [HKObjectType.workoutType()], read: [])
-            guard phase == .starting, pairedAtSec == pairing else { phase = .idle; return }
+            guard startGeneration == gen, phase == .starting, pairedAtSec == pairing else {
+                if startGeneration == gen, phase == .starting { phase = .idle }
+                return
+            }
             guard healthStore.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized else {
                 phase = .idle
                 message = "請允許「體能訓練」權限，螢幕關掉時才能繼續紀錄"
@@ -154,6 +180,7 @@ final class MotionRecorder: NSObject, ObservableObject {
             measuredHz = nil
             phase = .recording
         } catch {
+            guard startGeneration == gen else { return }
             phase = .idle
             message = "無法開始紀錄，請再試一次"
         }
@@ -162,16 +189,28 @@ final class MotionRecorder: NSObject, ObservableObject {
     func stop(message: String = "") {
         guard phase == .recording || phase == .starting else { return }
         self.message = message
-        guard phase == .recording else { phase = .idle; sendFinished(); return }
+        guard phase == .recording else {
+            startGeneration += 1
+            phase = .idle
+            sendFinished()
+            return
+        }
         phase = .stopping
         let session = self.session
         self.session = nil
-        sampler.stop { [weak self] in
+        sampler.stop { [weak self] finishError in
             Task { @MainActor in
                 session?.end()
-                self?.phase = .idle
-                self?.startedAt = nil
-                self?.sendFinished()
+                guard let self else { return }
+                if finishError != nil, self.message.isEmpty {
+                    self.message = "存檔失敗，紀錄可能不完整（可能空間不足）"
+                }
+                self.phase = .idle
+                self.startedAt = nil
+                self.sendFinished()
+                let waiters = self.stopWaiters
+                self.stopWaiters.removeAll()
+                waiters.forEach { $0.resume() }
             }
         }
     }

@@ -14,13 +14,15 @@ actor VitalsPipeline {
     private let motionInbox = AppConfig.motionInbox()
     private let pairedStore: UserDefaultsPairedStore
     private let collection: CollectionState?
+    private let onUnbound: (@Sendable () async -> Void)?
     private let logURL: URL
     private var running = false
     private var rerun = false
+    private var waiters: [CheckedContinuation<String, Never>] = []
     private(set) var lastSummary = "尚未同步"
     private(set) var lastStoredAt: Date?
 
-    init(pairedStore: UserDefaultsPairedStore) {
+    init(pairedStore: UserDefaultsPairedStore, onUnbound: (@Sendable () async -> Void)? = nil) {
         let dir = AppConfig.dataDirectory()
         let health = HealthKitVitalsSource()
         let spool = VitalsSpool(fileURL: dir.appendingPathComponent("vitals-spool.json"))
@@ -34,6 +36,7 @@ actor VitalsPipeline {
             CollectionState(spool: spool, store: $0, motionStore: motionStore, resetCursors: { health.resetCursors() })
         }
         self.pairedStore = pairedStore
+        self.onUnbound = onUnbound
         logURL = dir.appendingPathComponent("upload.log")
     }
 
@@ -51,14 +54,22 @@ actor VitalsPipeline {
 
     @discardableResult
     func syncNow(reason: String) async -> String {
-        // Something new arrived during a pass: go round once more instead of leaving it for later.
-        guard !running else { rerun = true; return lastSummary }
+        // Concurrent callers await the active pass and the rerun they triggered.
+        if running {
+            rerun = true
+            return await withCheckedContinuation { waiters.append($0) }
+        }
         running = true
-        defer { running = false }
+        defer {
+            running = false
+            let pending = waiters
+            waiters.removeAll()
+            pending.forEach { $0.resume(returning: lastSummary) }
+        }
         repeat {
             rerun = false
             await pass(reason: reason)
-        } while rerun && !Task.isCancelled
+        } while rerun && (!Task.isCancelled || !waiters.isEmpty)
         return lastSummary
     }
 
@@ -125,9 +136,10 @@ actor VitalsPipeline {
             case .waitingForPairing: lastSummary = "尚未配對，還沒開始收集心率和步數"
             case .pausedUnpaired:
                 lastSummary = "伺服器說這支手錶沒有配對，已停止收集，請找工作人員（錯誤 A02）"
+                await onUnbound?()
                 try collection.clear()
                 try motionInbox.removeAll()
-                log("unbound by server: cleared local data")
+                log("unbound by server: stopped recorder and cleared local data")
             case .done:
                 let failed = failedCount()
                 lastSummary = failed > 0 ? "有 \(failed) 筆上傳被拒，請找工作人員（錯誤 A03）" : "同步完成"

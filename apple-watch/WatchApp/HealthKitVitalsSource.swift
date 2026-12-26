@@ -57,7 +57,8 @@ final class HealthKitVitalsSource: @unchecked Sendable {
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
         let descriptor = HKStatisticsQueryDescriptor(
             predicate: .quantitySample(type: Self.stepType, predicate: predicate), options: .cumulativeSum)
-        let steps = try await descriptor.result(for: store)?.sumQuantity()?.doubleValue(for: .count()) ?? 0
+        guard let sum = try await descriptor.result(for: store)?.sumQuantity() else { return nil }
+        let steps = sum.doubleValue(for: .count())
         return VitalsReading.stepsToday(epochSec: query.sampleSec, steps: steps)
     }
 
