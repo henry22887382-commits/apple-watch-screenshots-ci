@@ -19,6 +19,7 @@ final class WatchScreenshots: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(start.isHittable, app.debugDescription)
         sleep(3)
+        XCTAssertFalse(hasHealthAlert(XCUIApplication(bundleIdentifier: "com.apple.Carousel")), "HealthKit sheet still covering watch screen")
         save("watch-1-paired-ready")
         print("WATCH_TEXTS_READY \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
     }
@@ -49,7 +50,9 @@ final class WatchScreenshots: XCTestCase {
 
     private func answerHealthSheet(_ app: XCUIApplication) {
         let actionPred = NSPredicate(format: "label IN {'Allow', '允許', 'Continue', '繼續', 'Next', '下一步', 'Done', '完成'}")
+        let rangePred = NSPredicate(format: "label IN {'過去30天及未來資料', '所有記錄的資料和未來資料', 'Past 30 Days and Future Data', 'All Recorded and Future Data'}")
         let reviewPred = NSPredicate(format: "identifier == 'UIA.Health.WatchAuthSheet.ReviewButton' OR label IN {'Review', '檢視', '檢閱', '查看'}")
+        var pickedRange = false
 
         for round in 0..<18 {
             var activeHost: XCUIApplication?
@@ -90,6 +93,15 @@ final class WatchScreenshots: XCTestCase {
                     sw.tap()
                     sleep(1)
                 }
+            }
+
+            // Page 3: pick a date range option before tapping "完成" (which stays disabled until one is chosen).
+            if !pickedRange, let rangeOption = findActionElement(host, matching: rangePred), rangeOption.isHittable {
+                print("WATCH_STATE tapping date range option: \(rangeOption.label)")
+                rangeOption.tap()
+                pickedRange = true
+                sleep(1)
+                continue
             }
 
             // Action button ("允許" / "繼續" / "Allow" / "完成") sits below the fold in a lazy CollectionView and may be a Cell or StaticText on watchOS 27.
