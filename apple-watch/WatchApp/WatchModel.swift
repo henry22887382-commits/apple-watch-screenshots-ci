@@ -34,9 +34,7 @@ final class WatchModel: ObservableObject {
 
     private init() {
         machine = PairingStateMachine(store: pairedStore)
-        pipeline = VitalsPipeline(pairedStore: pairedStore, onUnbound: { [weak self] in
-            await self?.handleUnbound()
-        })
+        pipeline = VitalsPipeline(pairedStore: pairedStore)
         pairingState = machine.currentState
         recorder.setPairing(pairedStore.isPaired ? pairedStore.pairedAtSec : nil)
         recorder.onSegmentReady = { [weak self] in
@@ -136,7 +134,9 @@ final class WatchModel: ObservableObject {
     // MARK: Sync
 
     func sync(reason: String) async {
-        let message = await pipeline.syncNow(reason: reason)
+        let message = await pipeline.syncNow(reason: reason, onUnbound: { [weak self] in
+            await self?.handleUnbound()
+        })
         syncMessage = message
         pendingChunks = await pipeline.pendingCount()
         lastStoredAt = await pipeline.lastStoredAt ?? lastStoredAt

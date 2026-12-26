@@ -14,7 +14,6 @@ actor VitalsPipeline {
     private let motionInbox = AppConfig.motionInbox()
     private let pairedStore: UserDefaultsPairedStore
     private let collection: CollectionState?
-    private let onUnbound: (@Sendable () async -> Void)?
     private let logURL: URL
     private var running = false
     private var rerun = false
@@ -22,7 +21,7 @@ actor VitalsPipeline {
     private(set) var lastSummary = "尚未同步"
     private(set) var lastStoredAt: Date?
 
-    init(pairedStore: UserDefaultsPairedStore, onUnbound: (@Sendable () async -> Void)? = nil) {
+    init(pairedStore: UserDefaultsPairedStore) {
         let dir = AppConfig.dataDirectory()
         let health = HealthKitVitalsSource()
         let spool = VitalsSpool(fileURL: dir.appendingPathComponent("vitals-spool.json"))
@@ -36,7 +35,6 @@ actor VitalsPipeline {
             CollectionState(spool: spool, store: $0, motionStore: motionStore, resetCursors: { health.resetCursors() })
         }
         self.pairedStore = pairedStore
-        self.onUnbound = onUnbound
         logURL = dir.appendingPathComponent("upload.log")
     }
 
@@ -53,7 +51,7 @@ actor VitalsPipeline {
     }
 
     @discardableResult
-    func syncNow(reason: String) async -> String {
+    func syncNow(reason: String, onUnbound: (@Sendable () async -> Void)? = nil) async -> String {
         // Concurrent callers await the active pass and the rerun they triggered.
         if running {
             rerun = true
@@ -68,13 +66,13 @@ actor VitalsPipeline {
         }
         repeat {
             rerun = false
-            await pass(reason: reason)
+            await pass(reason: reason, onUnbound: onUnbound)
         } while rerun && (!Task.isCancelled || !waiters.isEmpty)
         return lastSummary
     }
 
     @discardableResult
-    private func pass(reason: String) async -> String {
+    private func pass(reason: String, onUnbound: (@Sendable () async -> Void)? = nil) async -> String {
         guard pairedStore.isPaired else {
             lastSummary = AppConfig.baseURL.isEmpty ? "未設定伺服器網址，無法配對（錯誤 A01）"
                 : "尚未配對，還沒開始收集心率和步數"

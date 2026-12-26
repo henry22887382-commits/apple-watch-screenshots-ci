@@ -43,7 +43,6 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKWatchOnly: true
-        WKRunsIndependentlyOfCompanionApp: true
         NSHealthShareUsageDescription: 讀取手錶記錄的心率與步數，顯示於手錶並上傳到研究伺服器。
         NSHealthUpdateUsageDescription: 只用「體能訓練」模式讓動作紀錄在螢幕關閉時繼續，不會寫入健康資料。
         NSMotionUsageDescription: 按下開始後記錄手錶的加速度與陀螺儀，上傳到研究伺服器。

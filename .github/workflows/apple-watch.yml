@@ -57,7 +57,6 @@ jobs:
           echo "Built: $app"
           test -n "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :WKWatchOnly' "$app/Info.plist")" = "true"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :WKRunsIndependentlyOfCompanionApp' "$app/Info.plist")" = "true"
 
       - name: Install and launch on watchOS simulator (smoke test)
         run: |
@@ -149,10 +148,8 @@ jobs:
           echo "DeviceIngestBaseURL in built app: $url"
           test "$url" = "$PROD_URL"
           wk_only=$(/usr/libexec/PlistBuddy -c "Print :WKWatchOnly" "$app/Info.plist")
-          wk_indep=$(/usr/libexec/PlistBuddy -c "Print :WKRunsIndependentlyOfCompanionApp" "$app/Info.plist")
-          echo "WKWatchOnly=$wk_only WKRunsIndependentlyOfCompanionApp=$wk_indep"
+          echo "WKWatchOnly=$wk_only"
           test "$wk_only" = "true"
-          test "$wk_indep" = "true"
           ! /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$app/Info.plist" 2>/dev/null || { echo "ATS exceptions present"; exit 1; }
           # self-test hook must not be compiled in
           ! strings "$app/PhysioWatchApp" | grep -q ciIngestSelfTest || { echo "self-test code present"; exit 1; }
