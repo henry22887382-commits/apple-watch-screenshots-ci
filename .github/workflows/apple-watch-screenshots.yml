@@ -33,19 +33,32 @@ jobs:
         if: matrix.device == 'iphone'
         run: |
           mkdir -p "$RUNNER_TEMP/video"
+          video="$RUNNER_TEMP/video/iphone-review.mp4"
+          server=""; vid=""
+          cleanup() {
+            if [ -n "$vid" ]; then kill -INT "$vid" 2>/dev/null || true; wait "$vid" 2>/dev/null || true; vid=""; fi
+            if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; server=""; fi
+          }
+          trap cleanup EXIT
+          bash scripts/xcb.sh "$RUNNER_TEMP/build-ios.log" build-for-testing -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
+            -destination "id=$SHOT_PHONE" CODE_SIGN_IDENTITY=- \
+            DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765
           python3 scripts/standin_ingest_server.py --port 8765 --pending-polls 15 --log "$RUNNER_TEMP/standin.log" &
-          server=$!; trap 'kill $server 2>/dev/null || true' EXIT
+          server=$!
           bash screenshots/boot-zh.sh "$SHOT_PHONE"
           xcrun simctl status_bar "$SHOT_PHONE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
-          xcrun simctl io "$SHOT_PHONE" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/iphone-review.mp4" &
+          xcrun simctl io "$SHOT_PHONE" recordVideo --codec=h264 --force "$video" &
           vid=$!
           rc=0
-          bash scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-ios.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsiOS \
             -destination "id=$SHOT_PHONE" -resultBundlePath "$RUNNER_TEMP/ios.xcresult" CODE_SIGN_IDENTITY=- \
             DEVICE_INGEST_BASE_URL=http://127.0.0.1:8765 || rc=$?
-          kill -INT "$vid" 2>/dev/null || true
-          wait "$vid" 2>/dev/null || true
+          cleanup
+          if [ ! -s "$video" ]; then
+            echo "ERROR: review video missing or empty: $video"
+            rc=1
+          fi
           grep -E "PHONE_(TEXTS|SHEET)" "$RUNNER_TEMP/shots-ios.log" || true
           python3 screenshots/export.py "$RUNNER_TEMP/ios.xcresult" "$RUNNER_TEMP/shots" || rc=1
           exit $rc
@@ -53,16 +66,28 @@ jobs:
         if: matrix.device == 'watch'
         run: |
           mkdir -p "$RUNNER_TEMP/video"
+          video="$RUNNER_TEMP/video/watch-review.mp4"
+          vid=""
+          cleanup() {
+            if [ -n "$vid" ]; then kill -INT "$vid" 2>/dev/null || true; wait "$vid" 2>/dev/null || true; vid=""; fi
+          }
+          trap cleanup EXIT
+          bash scripts/xcb.sh "$RUNNER_TEMP/build-watch.log" build-for-testing -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+            -destination "id=$SHOT_WATCH" CODE_SIGN_IDENTITY=-
           bash screenshots/boot-zh.sh "$SHOT_WATCH"
+          sleep 10
           xcrun simctl status_bar "$SHOT_WATCH" override --time 9:41 || echo "NOTE: watch status bar override not supported"
           xcrun simctl listapps "$SHOT_WATCH" | grep -iE "CFBundleIdentifier.*(health|privacy|carousel)" | sed 's/^ */WATCH_APP /' || true
-          xcrun simctl io "$SHOT_WATCH" recordVideo --codec=h264 --force "$RUNNER_TEMP/video/watch-review.mp4" &
+          xcrun simctl io "$SHOT_WATCH" recordVideo --codec=h264 --force "$video" &
           vid=$!
           rc=0
-          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
+          bash scripts/xcb.sh "$RUNNER_TEMP/shots-watch.log" test-without-building -project PhysioWatch.xcodeproj -scheme ScreenshotsWatch \
             -destination "id=$SHOT_WATCH" -resultBundlePath "$RUNNER_TEMP/watch.xcresult" CODE_SIGN_IDENTITY=- || rc=$?
-          kill -INT "$vid" 2>/dev/null || true
-          wait "$vid" 2>/dev/null || true
+          cleanup
+          if [ ! -s "$video" ]; then
+            echo "ERROR: review video missing or empty: $video"
+            rc=1
+          fi
           grep -E "WATCH_(TEXTS|STATE|HOST|TREE)" "$RUNNER_TEMP/shots-watch.log" || true
           python3 screenshots/export.py "$RUNNER_TEMP/watch.xcresult" "$RUNNER_TEMP/shots" || rc=1
           exit $rc
