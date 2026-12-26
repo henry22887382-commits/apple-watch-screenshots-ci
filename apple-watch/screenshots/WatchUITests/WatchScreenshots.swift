@@ -1,47 +1,26 @@
 import XCTest
 
-/// Drives the unmodified watch app. The status that normally comes from the iPhone is given as a launch argument,
-/// which UserDefaults reads in place of the last status the app saved.
-/// Note: watchOS Simulator does not provide CoreMotion hardware (CMMotionManager.isAccelerometerAvailable == false),
-/// so we capture the paired-ready and unpaired screens without modifying shipped app code.
+/// Drives the pre-installed, pre-launched watch app with paired status already written to UserDefaults.
+/// Avoids calling XCUIApplication.launch() so xcodebuild does not hang waiting for simulator quiescence.
 final class WatchScreenshots: XCTestCase {
     func testScreens() {
         continueAfterFailure = false
-        let now = Date()
-        let pairedStatus = """
-        {"paired":true,"participantLabel":"P0012","pendingChunks":0,"lastMessage":"同步完成",\
-        "lastStoredAt":\(now.timeIntervalSinceReferenceDate),"pairedAtSec":\(Int(now.timeIntervalSince1970) - 600)}
-        """
-        let pairedHex = Data(pairedStatus.utf8).map { String(format: "%02x", $0) }.joined()
-        let app = XCUIApplication()
-        app.launchArguments = ["-companion.status", "<\(pairedHex)>", "-AppleLanguages", "(zh-Hant-TW)", "-AppleLocale", "zh_TW"]
-        app.launch()
-
-        sleep(5)
-        answerHealthSheet(app)
-        let start = app.buttons["開始紀錄"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(start.isHittable, app.debugDescription)
-        sleep(2)
-        save("watch-1-paired-ready")
-        print("WATCH_TEXTS_READY \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
-
-        // Second clean watch screenshot: unpaired state waiting for iPhone pairing.
-        app.terminate()
-        let unpairedStatus = """
-        {"paired":false,"participantLabel":"P0012","pendingChunks":0,"lastMessage":"請先在手機完成配對",\
-        "lastStoredAt":\(now.timeIntervalSinceReferenceDate)}
-        """
-        let unpairedHex = Data(unpairedStatus.utf8).map { String(format: "%02x", $0) }.joined()
-        app.launchArguments = ["-companion.status", "<\(unpairedHex)>", "-AppleLanguages", "(zh-Hant-TW)", "-AppleLocale", "zh_TW"]
-        app.launch()
+        let app = XCUIApplication(bundleIdentifier: "org.example.physio.companion.watchkitapp")
 
         sleep(3)
         answerHealthSheet(app)
-        XCTAssertTrue(app.staticTexts["尚未配對，請看手機"].waitForExistence(timeout: 15), app.debugDescription)
-        sleep(2)
-        save("watch-2-unpaired")
-        print("WATCH_TEXTS_UNPAIRED \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+        if app.state != .runningForeground {
+            app.activate()
+            sleep(2)
+            answerHealthSheet(app)
+        }
+
+        let start = app.buttons["開始紀錄"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(start.isHittable, app.debugDescription)
+        sleep(3)
+        save("watch-1-paired-ready")
+        print("WATCH_TEXTS_READY \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
     }
 
     /// The permission sheet belongs to a system process (Carousel on watchOS 26/27), not the app's own element tree.
