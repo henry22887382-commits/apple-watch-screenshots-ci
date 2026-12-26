@@ -63,7 +63,7 @@ jobs:
           xcrun simctl boot "$WATCH_SIM" || true
           watch_app=$(find "$RUNNER_TEMP/dd-watch/Build/Products" -name PhysioWatchApp.app -maxdepth 2 | head -1)
           xcrun simctl install "$WATCH_SIM" "$watch_app"
-          xcrun simctl launch "$WATCH_SIM" org.example.physio.watch
+          xcrun simctl launch "$WATCH_SIM" org.example.physio.watch.watchkitapp
           sleep 8
           mkdir -p "$RUNNER_TEMP/screens"
           xcrun simctl io "$WATCH_SIM" screenshot "$RUNNER_TEMP/screens/watch.png" || true
@@ -92,13 +92,13 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$app/Info.plist"
 
           xcrun simctl boot "$WATCH_SIM" || true
-          xcrun simctl terminate "$WATCH_SIM" org.example.physio.watch || true
-          xcrun simctl uninstall "$WATCH_SIM" org.example.physio.watch || true
+          xcrun simctl terminate "$WATCH_SIM" org.example.physio.watch.watchkitapp || true
+          xcrun simctl uninstall "$WATCH_SIM" org.example.physio.watch.watchkitapp || true
           xcrun simctl install "$WATCH_SIM" "$app"
-          xcrun simctl launch --console-pty "$WATCH_SIM" org.example.physio.watch -ciIngestSelfTest \
+          xcrun simctl launch --console-pty "$WATCH_SIM" org.example.physio.watch.watchkitapp -ciIngestSelfTest \
             > "$RUNNER_TEMP/selftest-console.log" 2>&1 &
           console_pid=$!
-          data=$(xcrun simctl get_app_container "$WATCH_SIM" org.example.physio.watch data)
+          data=$(xcrun simctl get_app_container "$WATCH_SIM" org.example.physio.watch.watchkitapp data)
           result="$data/Documents/ci-selftest-result.json"
           for i in $(seq 1 90); do [ -f "$result" ] && break; sleep 1; done
           kill $console_pid 2>/dev/null || true
@@ -135,34 +135,38 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate --spec project.yml
-      - name: Archive standalone watch app, unsigned, production URL
+      - name: Archive watch-only container, unsigned, production URL
         run: |
-          bash scripts/xcb.sh "$RUNNER_TEMP/archive-prod.log" archive -project PhysioWatch.xcodeproj -scheme PhysioWatchApp \
-            -destination "generic/platform=watchOS" -archivePath "$RUNNER_TEMP/Physio.xcarchive" \
+          bash scripts/xcb.sh "$RUNNER_TEMP/archive-prod.log" archive -project PhysioWatch.xcodeproj -scheme PhysioWatchContainer \
+            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Physio.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "DEVICE_INGEST_BASE_URL=$PROD_URL"
-      - name: Verify the built watch app, then package an unsigned .ipa
+      - name: Verify the built watch-only container, then package an unsigned .ipa
         run: |
-          app=$(find "$RUNNER_TEMP/Physio.xcarchive/Products/Applications" -name PhysioWatchApp.app -maxdepth 1 | head -1)
+          app=$(find "$RUNNER_TEMP/Physio.xcarchive/Products/Applications" -name PhysioWatchContainer.app -maxdepth 1 | head -1)
           test -n "$app"
-          url=$(/usr/libexec/PlistBuddy -c "Print :DeviceIngestBaseURL" "$app/Info.plist")
-          echo "DeviceIngestBaseURL in built app: $url"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :ITSWatchOnlyContainer' "$app/Info.plist")" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSApplicationLaunchProhibited' "$app/Info.plist")" = "true"
+          watch=$(find "$app/Watch" -name PhysioWatchApp.app -maxdepth 1 | head -1)
+          test -n "$watch"
+          url=$(/usr/libexec/PlistBuddy -c "Print :DeviceIngestBaseURL" "$watch/Info.plist")
+          echo "DeviceIngestBaseURL in built watch app: $url"
           test "$url" = "$PROD_URL"
-          wk_only=$(/usr/libexec/PlistBuddy -c "Print :WKWatchOnly" "$app/Info.plist")
+          wk_only=$(/usr/libexec/PlistBuddy -c "Print :WKWatchOnly" "$watch/Info.plist")
           echo "WKWatchOnly=$wk_only"
           test "$wk_only" = "true"
-          ! /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$app/Info.plist" 2>/dev/null || { echo "ATS exceptions present"; exit 1; }
+          ! /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$watch/Info.plist" 2>/dev/null || { echo "ATS exceptions present"; exit 1; }
           # self-test hook must not be compiled in
-          ! strings "$app/PhysioWatchApp" | grep -q ciIngestSelfTest || { echo "self-test code present"; exit 1; }
+          ! strings "$watch/PhysioWatchApp" | grep -q ciIngestSelfTest || { echo "self-test code present"; exit 1; }
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
-          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/PhysioWatchApp-production-url-UNSIGNED.ipa" Payload)
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/PhysioWatchContainer-production-url-UNSIGNED.ipa" Payload)
           ls -l "$RUNNER_TEMP"/*.ipa
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: physio-production-url-unsigned
           path: |
-            ${{ runner.temp }}/PhysioWatchApp-production-url-UNSIGNED.ipa
+            ${{ runner.temp }}/PhysioWatchContainer-production-url-UNSIGNED.ipa
             ${{ runner.temp }}/archive-prod.log
           if-no-files-found: warn
           retention-days: 30
